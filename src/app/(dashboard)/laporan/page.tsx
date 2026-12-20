@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
   TrendingUp,
@@ -28,18 +29,35 @@ import {
   type PenjualanWithDetails,
   formatLocalDateInput,
   getPeriodDateRange,
+  getSalesDateBounds,
   calculateSalesSummary,
   buildDailySeries,
   buildHourlySeries,
   getTopProducts,
   buildSalesCsv,
+  extractErrorMessage,
 } from '@/lib/reports';
 
 export default function LaporanPage() {
   const supabase = createClient();
+  const searchParams = useSearchParams();
+
+  const initialPeriod = React.useMemo<ReportPeriod>(() => {
+    const param = searchParams.get('period');
+    if (
+      param === 'TODAY' ||
+      param === 'WEEK' ||
+      param === 'MONTH' ||
+      param === 'ALL' ||
+      param === 'CUSTOM'
+    ) {
+      return param;
+    }
+    return 'TODAY';
+  }, [searchParams]);
 
   const todayStr = React.useMemo(() => formatLocalDateInput(new Date()), []);
-  const [period, setPeriod] = React.useState<ReportPeriod>('TODAY');
+  const [period, setPeriod] = React.useState<ReportPeriod>(initialPeriod);
   const [customStart, setCustomStart] = React.useState(todayStr);
   const [customEnd, setCustomEnd] = React.useState(todayStr);
   const [trxFilter, setTrxFilter] = React.useState<'ALL' | 'COMPLETED' | 'CANCELLED'>('ALL');
@@ -58,26 +76,31 @@ export default function LaporanPage() {
     setErrorMsg(null);
 
     try {
-      const { data, error } = await supabase
+      let query = supabase
         .from('penjualan')
         .select(
           'id, no_faktur, tanggal_transaksi, nama_pembeli, total, status, refund_amount, cancel_reason, detail_penjualan(produk_id, nama_produk_saat_transaksi, satuan_saat_transaksi, jumlah, harga_jual_saat_transaksi, harga_modal_saat_transaksi, subtotal)'
         )
-        .gte('tanggal_transaksi', range.start.toISOString())
-        .lte('tanggal_transaksi', range.end.toISOString())
         .order('tanggal_transaksi', { ascending: false });
+
+      if (period !== 'ALL') {
+        query = query
+          .gte('tanggal_transaksi', range.start.toISOString())
+          .lte('tanggal_transaksi', range.end.toISOString());
+      }
+
+      const { data, error } = await query;
 
       if (error) throw error;
       setSales((data ?? []) as unknown as PenjualanWithDetails[]);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Gagal memuat data laporan';
+      const message = extractErrorMessage(err, 'Gagal memuat data laporan');
       setErrorMsg(message);
       setSales([]);
     } finally {
       setLoading(false);
     }
-  }, [supabase, range.start, range.end]);
+  }, [supabase, period, range.start, range.end]);
 
   React.useEffect(() => {
     fetchReport();
@@ -85,13 +108,17 @@ export default function LaporanPage() {
 
   const summary = React.useMemo(() => calculateSalesSummary(sales), [sales]);
 
-  const chartData = React.useMemo(
-    () =>
-      period === 'TODAY'
-        ? buildHourlySeries(sales)
-        : buildDailySeries(sales, range.start, range.end),
-    [period, sales, range.start, range.end]
-  );
+  const chartData = React.useMemo(() => {
+    if (period === 'TODAY') {
+      return buildHourlySeries(sales);
+    }
+    if (period === 'ALL') {
+      const bounds = getSalesDateBounds(sales);
+      if (!bounds) return [];
+      return buildDailySeries(sales, bounds.start, bounds.end);
+    }
+    return buildDailySeries(sales, range.start, range.end);
+  }, [period, sales, range.start, range.end]);
 
   const topProducts = React.useMemo(() => getTopProducts(sales, 10), [sales]);
 
@@ -106,8 +133,9 @@ export default function LaporanPage() {
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    const startSlug = formatLocalDateInput(range.start);
-    const endSlug = formatLocalDateInput(range.end);
+    const bounds = period === 'ALL' ? getSalesDateBounds(sales) : null;
+    const startSlug = formatLocalDateInput(bounds ? bounds.start : range.start);
+    const endSlug = formatLocalDateInput(bounds ? bounds.end : range.end);
     link.href = url;
     link.download = `rekap-cahaya15-${startSlug}${startSlug !== endSlug ? `-sd-${endSlug}` : ''}.csv`;
     document.body.appendChild(link);
@@ -167,7 +195,8 @@ export default function LaporanPage() {
           {[
             { label: 'Hari Ini', value: 'TODAY' },
             { label: '7 Hari', value: 'WEEK' },
-            { label: 'Bulan Ini', value: 'MONTH' },
+            { label: 'Bulan', value: 'MONTH' },
+            { label: 'Semua', value: 'ALL' },
             { label: 'Tanggal', value: 'CUSTOM' },
           ].map((tab) => (
             <button

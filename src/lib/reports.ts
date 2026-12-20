@@ -1,6 +1,42 @@
 import type { Database } from '@/types/database';
 
-export type ReportPeriod = 'TODAY' | 'WEEK' | 'MONTH' | 'CUSTOM';
+export type ReportPeriod = 'TODAY' | 'WEEK' | 'MONTH' | 'ALL' | 'CUSTOM';
+
+export function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    const code = 'code' in err ? (err as { code?: unknown }).code : undefined;
+    if (typeof msg === 'string' && msg.trim()) {
+      return typeof code === 'string' && code.trim() ? `${msg} (${code})` : msg;
+    }
+  }
+  return fallback;
+}
+
+export function getSalesDateBounds(
+  sales: PenjualanWithDetails[]
+): { start: Date; end: Date } | null {
+  if (!sales.length) return null;
+  let minTime = Infinity;
+  let maxTime = -Infinity;
+
+  for (const s of sales) {
+    const t = new Date(s.tanggal_transaksi).getTime();
+    if (!Number.isFinite(t)) continue;
+    if (t < minTime) minTime = t;
+    if (t > maxTime) maxTime = t;
+  }
+
+  if (!Number.isFinite(minTime) || !Number.isFinite(maxTime)) return null;
+  const start = new Date(minTime);
+  start.setHours(0, 0, 0, 0);
+  const end = new Date(maxTime);
+  end.setHours(23, 59, 59, 999);
+  return { start, end };
+}
 
 export type PenjualanDetailRow = Pick<
   Database['public']['Tables']['detail_penjualan']['Row'],
@@ -110,6 +146,12 @@ export function getPeriodDateRange(
     const start = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), 1);
     start.setHours(0, 0, 0, 0);
     return { start, end, label: 'Bulan Ini' };
+  }
+
+  if (period === 'ALL') {
+    const start = new Date(2000, 0, 1);
+    start.setHours(0, 0, 0, 0);
+    return { start, end, label: 'Semua Waktu' };
   }
 
   const fallback = formatLocalDateInput(referenceDate);

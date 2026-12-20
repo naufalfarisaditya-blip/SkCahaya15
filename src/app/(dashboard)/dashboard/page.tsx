@@ -29,13 +29,20 @@ import {
 import {
   getPeriodDateRange,
   formatLocalDateInput,
+  formatShortDate,
   calculateSalesSummary,
   buildDailySeries,
   getTopProducts,
   getLowStockProducts,
+  extractErrorMessage,
   type PenjualanWithDetails,
   type ProdukRow,
 } from '@/lib/reports';
+
+type RecentTransactionRow = Pick<
+  PenjualanWithDetails,
+  'id' | 'no_faktur' | 'tanggal_transaksi' | 'nama_pembeli' | 'total' | 'status'
+>;
 
 export default function DashboardPage() {
   const supabase = createClient();
@@ -43,6 +50,7 @@ export default function DashboardPage() {
   const [loading, setLoading] = React.useState(true);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [weekSales, setWeekSales] = React.useState<PenjualanWithDetails[]>([]);
+  const [recentTransactions, setRecentTransactions] = React.useState<RecentTransactionRow[]>([]);
   const [products, setProducts] = React.useState<ProdukRow[]>([]);
   const [lastUpdated, setLastUpdated] = React.useState<Date | null>(null);
 
@@ -50,38 +58,54 @@ export default function DashboardPage() {
     setLoading(true);
     setErrorMsg(null);
 
-    try {
-      const weekRange = getPeriodDateRange('WEEK');
+    const errors: string[] = [];
+    const weekRange = getPeriodDateRange('WEEK');
 
-      const [salesRes, productsRes] = await Promise.all([
-        supabase
-          .from('penjualan')
-          .select(
-            'id, no_faktur, tanggal_transaksi, nama_pembeli, total, status, refund_amount, cancel_reason, detail_penjualan(produk_id, nama_produk_saat_transaksi, satuan_saat_transaksi, jumlah, harga_jual_saat_transaksi, harga_modal_saat_transaksi, subtotal)'
-          )
-          .gte('tanggal_transaksi', weekRange.start.toISOString())
-          .lte('tanggal_transaksi', weekRange.end.toISOString())
-          .order('tanggal_transaksi', { ascending: false }),
-        supabase
-          .from('produk')
-          .select('*')
-          .eq('is_active', true)
-          .order('stok', { ascending: true }),
-      ]);
+    const [salesRes, recentRes, productsRes] = await Promise.all([
+      supabase
+        .from('penjualan')
+        .select(
+          'id, no_faktur, tanggal_transaksi, nama_pembeli, total, status, refund_amount, cancel_reason, detail_penjualan(produk_id, nama_produk_saat_transaksi, satuan_saat_transaksi, jumlah, harga_jual_saat_transaksi, harga_modal_saat_transaksi, subtotal)'
+        )
+        .gte('tanggal_transaksi', weekRange.start.toISOString())
+        .lte('tanggal_transaksi', weekRange.end.toISOString())
+        .order('tanggal_transaksi', { ascending: false }),
+      supabase
+        .from('penjualan')
+        .select('id, no_faktur, tanggal_transaksi, nama_pembeli, total, status')
+        .order('tanggal_transaksi', { ascending: false })
+        .limit(5),
+      supabase
+        .from('produk')
+        .select('*')
+        .eq('is_active', true)
+        .order('stok', { ascending: true }),
+    ]);
 
-      if (salesRes.error) throw salesRes.error;
-      if (productsRes.error) throw productsRes.error;
-
+    if (salesRes.error) {
+      errors.push(`Penjualan: ${extractErrorMessage(salesRes.error, 'gagal dimuat')}`);
+    } else {
       setWeekSales((salesRes.data ?? []) as unknown as PenjualanWithDetails[]);
-      setProducts((productsRes.data ?? []) as ProdukRow[]);
-      setLastUpdated(new Date());
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Gagal memuat data dashboard';
-      setErrorMsg(message);
-    } finally {
-      setLoading(false);
     }
+
+    if (recentRes.error) {
+      errors.push(`Transaksi terbaru: ${extractErrorMessage(recentRes.error, 'gagal dimuat')}`);
+    } else {
+      setRecentTransactions((recentRes.data ?? []) as RecentTransactionRow[]);
+    }
+
+    if (productsRes.error) {
+      errors.push(`Produk: ${extractErrorMessage(productsRes.error, 'gagal dimuat')}`);
+    } else {
+      setProducts((productsRes.data ?? []) as ProdukRow[]);
+    }
+
+    if (errors.length > 0) {
+      setErrorMsg(errors.join(' | '));
+    }
+
+    setLastUpdated(new Date());
+    setLoading(false);
   }, [supabase]);
 
   React.useEffect(() => {
@@ -122,11 +146,6 @@ export default function DashboardPage() {
   const lowStockProducts = React.useMemo(
     () => getLowStockProducts(products),
     [products]
-  );
-
-  const recentTransactions = React.useMemo(
-    () => weekSales.slice(0, 5),
-    [weekSales]
   );
 
   const todayFormatted = new Intl.DateTimeFormat('id-ID', {
@@ -217,6 +236,21 @@ export default function DashboardPage() {
           </div>
         </div>
       </section>
+
+      {/* Info jika 7 hari terakhir kosong tapi database punya transaksi lama */}
+      {!loading && !errorMsg && weekSales.length === 0 && recentTransactions.length > 0 && (
+        <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-[11px] text-amber-800 leading-relaxed">
+          Belum ada transaksi pada rentang 7 hari terakhir (
+          <strong>
+            {formatShortDate(weekRange.start)} – {formatShortDate(weekRange.end)}
+          </strong>
+          ). Transaksi terakhir tercatat pada{' '}
+          <strong>{formatTanggalIndonesia(recentTransactions[0].tanggal_transaksi)}</strong>.{' '}
+          <Link href="/laporan?period=ALL" className="font-bold underline">
+            Lihat Semua Waktu di Laporan &rarr;
+          </Link>
+        </div>
+      )}
 
       {/* Notifikasi Transaksi Batal Hari Ini */}
       {!loading && todaySummary.transaksiBatal > 0 && (
@@ -471,7 +505,7 @@ export default function DashboardPage() {
           </div>
         ) : recentTransactions.length === 0 ? (
           <p className="text-xs text-zinc-400 text-center py-6">
-            Belum ada transaksi dalam 7 hari terakhir.
+            Belum ada transaksi tercatat di database.
           </p>
         ) : (
           <div className="space-y-2">
